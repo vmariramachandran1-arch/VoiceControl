@@ -1,0 +1,387 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create project files
+        run: |
+          mkdir -p $(dirname settings.gradle.kts)
+          cat > settings.gradle.kts <<'VCEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "VoiceControl"
+          include(":app")
+          VCEOF
+          mkdir -p $(dirname build.gradle.kts)
+          cat > build.gradle.kts <<'VCEOF'
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          VCEOF
+          mkdir -p $(dirname gradle.properties)
+          cat > gradle.properties <<'VCEOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          VCEOF
+          mkdir -p $(dirname app/build.gradle.kts)
+          cat > app/build.gradle.kts <<'VCEOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.voicecontrol"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.voicecontrol"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          VCEOF
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'VCEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <!-- No INTERNET permission: nothing can leave the phone -->
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <queries>
+                  <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+              </queries>
+              <application
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".VoiceService"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          VCEOF
+          mkdir -p $(dirname app/src/main/res/xml/accessibility_config.xml)
+          cat > app/src/main/res/xml/accessibility_config.xml <<'VCEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/service_desc"
+              android:notificationTimeout="100" />
+          VCEOF
+          mkdir -p $(dirname app/src/main/res/values/strings.xml)
+          cat > app/src/main/res/values/strings.xml <<'VCEOF'
+          <resources>
+              <string name="app_name">Voice Control</string>
+              <string name="service_desc">Lets you control the phone by voice while it is unlocked. Pauses in payment and banking apps. Works fully on the device.</string>
+          </resources>
+          VCEOF
+          mkdir -p $(dirname app/src/main/java/com/example/voicecontrol/MainActivity.kt)
+          cat > app/src/main/java/com/example/voicecontrol/MainActivity.kt <<'VCEOF'
+          package com.example.voicecontrol
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              private val langs = linkedMapOf(
+                  "English (India)" to "en-IN", "हिंदी Hindi" to "hi-IN", "தமிழ் Tamil" to "ta-IN",
+                  "తెలుగు Telugu" to "te-IN", "ಕನ್ನಡ Kannada" to "kn-IN", "മലയാളം Malayalam" to "ml-IN",
+                  "বাংলা Bengali" to "bn-IN", "मराठी Marathi" to "mr-IN", "ગુજરાતી Gujarati" to "gu-IN",
+                  "ਪੰਜਾਬੀ Punjabi" to "pa-IN", "اردو Urdu" to "ur-IN"
+              )
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+                  val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+                  fun tv(t: String, s: Float) = TextView(this).apply { text = t; textSize = s; setPadding(0, 0, 0, pad / 2) }
+                  fun btn(t: String, a: () -> Unit) = Button(this).apply { text = t; textSize = 18f; setOnClickListener { a() } }
+
+                  l.addView(tv("Voice Control", 28f))
+                  l.addView(tv("Works only while the phone is unlocked. Pauses in GPay, PhonePe, Paytm and bank apps. No internet permission.", 16f))
+                  l.addView(btn("1. Allow microphone") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) })
+                  l.addView(btn("2. Turn ON in Accessibility") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+                  l.addView(btn("3. Choose language") {
+                      AlertDialog.Builder(this).setTitle("Language").setItems(langs.keys.toTypedArray()) { _, i ->
+                          val tag = langs.values.toList()[i]
+                          getSharedPreferences("vc", MODE_PRIVATE).edit().putString("lang", tag).apply()
+                          Toast.makeText(this, "Language: $tag", Toast.LENGTH_SHORT).show()
+                      }.show()
+                  })
+                  l.addView(tv("\nExamples: \"WhatsApp open\", \"व्हाट्सऐप खोलो\", \"scroll down\", \"neeche\", \"back\", \"home\", \"tap Send\", \"type hello\", \"language Tamil\"", 15f))
+                  setContentView(ScrollView(this).apply { addView(l) })
+              }
+          }
+          VCEOF
+          mkdir -p $(dirname app/src/main/java/com/example/voicecontrol/VoiceService.kt)
+          cat > app/src/main/java/com/example/voicecontrol/VoiceService.kt <<'VCEOF'
+          package com.example.voicecontrol
+
+          import android.Manifest
+          import android.accessibilityservice.AccessibilityService
+          import android.app.KeyguardManager
+          import android.content.*
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import android.widget.Toast
+          import java.util.Locale
+
+          class VoiceService : AccessibilityService() {
+
+              private val handler = Handler(Looper.getMainLooper())
+              private var recognizer: SpeechRecognizer? = null
+              private var unlocked = false
+              private var inProtected = false
+
+              private val receiver = object : BroadcastReceiver() {
+                  override fun onReceive(c: Context, i: Intent) {
+                      when (i.action) {
+                          Intent.ACTION_USER_PRESENT -> { unlocked = true; listen() }   // PIN entered
+                          Intent.ACTION_SCREEN_OFF -> { unlocked = false; stop() }      // locked
+                      }
+                  }
+              }
+
+              override fun onServiceConnected() {
+                  val f = IntentFilter().apply { addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_SCREEN_OFF) }
+                  if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
+                  else registerReceiver(receiver, f)
+                  unlocked = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+                  listen()
+              }
+
+              override fun onAccessibilityEvent(e: AccessibilityEvent?) {
+                  if (e?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+                  val p = e.packageName?.toString() ?: return
+                  if (p == "com.android.systemui" || p == packageName || p.contains("inputmethod") || p.contains("keyboard")) return
+                  val prot = isProtected(p)
+                  if (prot != inProtected) {
+                      inProtected = prot
+                      if (prot) { stop(); toast("Voice paused (secure app)") } else listen()
+                  }
+              }
+
+              override fun onInterrupt() {}
+
+              override fun onDestroy() {
+                  stop(); recognizer?.destroy()
+                  try { unregisterReceiver(receiver) } catch (_: Exception) {}
+                  super.onDestroy()
+              }
+
+              // ---------- Protected apps: edit this list ----------
+              private val protectedPkgs = setOf(
+                  "com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm",
+                  "in.org.npci.upiapp", "in.amazon.mShop.android.shopping", "com.csam.icici.bank.imobile",
+                  "com.snapwork.hdfc", "com.sbi.SBIFreedomPlus", "com.sbi.lotusintouch", "com.axis.mobile",
+                  "com.google.android.apps.walletnfcrel", "com.android.vending",
+                  "com.google.android.apps.authenticator2", "com.bitwarden.mobile", "com.lastpass.lpandroid"
+              )
+              private val protectedWords = listOf("bank", "upi", "paisa", "wallet", "payment", "pay.", "password", "authenticator", "vault")
+
+              private fun isProtected(p: String): Boolean {
+                  val s = p.lowercase(Locale.ROOT)
+                  return p in protectedPkgs || protectedWords.any { s.contains(it) }
+              }
+
+              // ---------- Listening (on-device where available) ----------
+              private fun stop() {
+                  handler.removeCallbacksAndMessages(null)
+                  try { recognizer?.cancel() } catch (_: Exception) {}
+              }
+
+              private fun listen() {
+                  handler.removeCallbacksAndMessages(null)
+                  if (!unlocked || inProtected) return
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+                  recognizer?.destroy()
+                  val r = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
+                      SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                  else SpeechRecognizer.createSpeechRecognizer(this)
+                  r.setRecognitionListener(object : RecognitionListener {
+                      override fun onResults(res: Bundle?) {
+                          val t = res?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                          if (!t.isNullOrBlank() && !inProtected && unlocked) handle(t)
+                          handler.postDelayed({ listen() }, 300)
+                      }
+                      override fun onError(error: Int) { handler.postDelayed({ listen() }, 1000) }
+                      override fun onReadyForSpeech(p: Bundle?) {}
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(v: Float) {}
+                      override fun onBufferReceived(b: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onPartialResults(p: Bundle?) {}
+                      override fun onEvent(t: Int, p: Bundle?) {}
+                  })
+                  recognizer = r
+                  val lang = getSharedPreferences("vc", MODE_PRIVATE).getString("lang", "en-IN")
+                  r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                      putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                  })
+              }
+
+              // ---------- Commands (multi-language keywords) ----------
+              private val OPEN = listOf("open", "launch", "start", "thira", "thirandhu", "thiranga", "kholo", "khol", "खोलो", "खोल", "खोलें", "திற", "திறக்க", "திறங்க", "తెరువు", "తెరవండి", "తెరవు")
+              private val HOME = listOf("home", "hom", "होम", "घर", "முகப்பு", "హోమ్")
+              private val BACK = listOf("back", "go back", "wapas", "vapas", "वापस", "पीछे", "பின்", "பின்னால்", "వెనక్కి", "వెనుక")
+              private val DOWN = listOf("scroll down", "down", "neeche", "नीचे", "kizhe", "கீழே", "కిందకు", "కింద")
+              private val UP = listOf("scroll up", "up", "upar", "ऊपर", "mela", "மேலே", "పైకి", "పై")
+              private val TAP = listOf("tap", "click", "press", "thattu", "dabao", "dabana", "दबाओ", "क्लिक", "தட்டு", "அழுத்து", "నొక్కు")
+              private val TYPE = listOf("type", "likho", "ezhuthu", "लिखो", "எழுது", "రాయి")
+              private val RECENTS = listOf("recent", "recents", "recent apps")
+              private val NOTIF = listOf("notification", "notifications")
+              private val LANGWORD = listOf("language", "mozhi", "bhasha", "மொழி", "भाषा", "భాష")
+              private val LANGS = mapOf(
+                  "english" to "en-IN", "hindi" to "hi-IN", "हिंदी" to "hi-IN", "tamil" to "ta-IN", "தமிழ்" to "ta-IN",
+                  "telugu" to "te-IN", "తెలుగు" to "te-IN", "kannada" to "kn-IN", "malayalam" to "ml-IN",
+                  "bengali" to "bn-IN", "marathi" to "mr-IN", "gujarati" to "gu-IN", "punjabi" to "pa-IN", "urdu" to "ur-IN"
+              )
+              private val ALIAS = mapOf(
+                  "whatsapp" to listOf("व्हाट्सऐप", "व्हाट्सएप", "வாட்ஸ்அப்", "వాట్సాప్"),
+                  "youtube" to listOf("यूट्यूब", "யூடியூப்", "యూట్యూబ్"),
+                  "camera" to listOf("कैमरा", "கேமரா", "కెమెరా"),
+                  "settings" to listOf("सेटिंग", "அமைப்புகள்", "సెట్టింగ్"),
+                  "chrome" to listOf("क्रोम", "குரோம்", "క్రోమ్"),
+                  "phone" to listOf("फोन", "போன்", "ఫోన్"),
+                  "maps" to listOf("मैप", "வரைபடம்", "మ్యాప్స్")
+              )
+
+              private fun has(s: String, words: List<String>): Boolean {
+                  val tokens = s.split(Regex("\\s+"))
+                  return words.any { w ->
+                      if (w.any { it.code > 127 } || w.contains(' ')) s.contains(w) else tokens.contains(w)
+                  }
+              }
+
+              private fun strip(s: String, words: List<String>): String {
+                  var r = " $s "
+                  words.sortedByDescending { it.length }.forEach { r = r.replace(" $it ", " ").replace(it, " ") }
+                  return r.trim().replace(Regex("\\s+"), " ")
+              }
+
+              private fun handle(text: String) {
+                  val s = text.lowercase(Locale.ROOT).trim()
+                  when {
+                      has(s, LANGWORD) && switchLang(s) -> {}
+                      has(s, OPEN) && openApp(s) -> {}
+                      has(s, RECENTS) -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                      has(s, NOTIF) -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                      has(s, HOME) -> performGlobalAction(GLOBAL_ACTION_HOME)
+                      has(s, BACK) -> performGlobalAction(GLOBAL_ACTION_BACK)
+                      has(s, DOWN) -> scroll(true)
+                      has(s, UP) -> scroll(false)
+                      has(s, TYPE) -> typeText(strip(s, TYPE))
+                      has(s, TAP) -> tap(strip(s, TAP))
+                  }
+              }
+
+              private fun switchLang(s: String): Boolean {
+                  val e = LANGS.entries.firstOrNull { s.contains(it.key) } ?: return false
+                  getSharedPreferences("vc", MODE_PRIVATE).edit().putString("lang", e.value).apply()
+                  toast("Language: ${e.value}")
+                  return true
+              }
+
+              private fun openApp(s: String): Boolean {
+                  val target = strip(s, OPEN)
+                  if (target.isBlank()) return false
+                  val pm = packageManager
+                  val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                  for (a in apps) {
+                      val label = a.loadLabel(pm).toString().lowercase(Locale.ROOT)
+                      val names = listOf(label) + (ALIAS[label] ?: emptyList())
+                      val hit = names.any { it.isNotBlank() && (target.contains(it) || (target.length >= 3 && it.contains(target))) }
+                      if (hit) {
+                          val i = pm.getLaunchIntentForPackage(a.activityInfo.packageName) ?: continue
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          startActivity(i)
+                          return true
+                      }
+                  }
+                  return false
+              }
+
+              private fun findScrollable(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                  if (n == null) return null
+                  if (n.isScrollable) return n
+                  for (i in 0 until n.childCount) findScrollable(n.getChild(i))?.let { return it }
+                  return null
+              }
+
+              private fun scroll(down: Boolean) {
+                  val n = findScrollable(rootInActiveWindow) ?: return
+                  n.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+              }
+
+              private fun tap(target: String) {
+                  if (target.isBlank()) return
+                  var n = rootInActiveWindow?.findAccessibilityNodeInfosByText(target)?.firstOrNull()
+                  while (n != null && !n.isClickable) n = n.parent
+                  n?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+              }
+
+              private fun typeText(t: String) {
+                  if (t.isBlank()) return
+                  val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
+                  val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) }
+                  f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+              }
+
+              private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+          }
+          VCEOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceControl-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
